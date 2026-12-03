@@ -10,10 +10,10 @@ const navigation = {
     { to: "/profil", label: "Mon profil", icon: "user" },
   ],
   etudiant: [
-    { to: "/etudiant/absences", label: "Absences", icon: "file" },
+    { to: "/etudiant/carte", label: "Accueil", icon: "home" },
+    { to: "/etudiant/absences", label: "Mes absences", mobileLabel: "Présences", icon: "calendar" },
     { to: "/etudiant/notifications", label: "Notifications", icon: "bell" },
-    { to: "/etudiant/carte", label: "Ma carte", icon: "scan" },
-    { to: "/profil", label: "Mon profil", icon: "user" },
+    { to: "/profil", label: "Mon profil", mobileLabel: "Profil", icon: "user" },
   ],
   administrateur: [
     { to: "/admin/dashboard", label: "Vue d’ensemble", icon: "chart" },
@@ -46,7 +46,6 @@ export default function Navbar() {
       setNotificationError("");
       return undefined;
     }
-
     loadUnreadCount();
     const interval = window.setInterval(loadUnreadCount, 20000);
     window.addEventListener("presence-notifications-updated", loadUnreadCount);
@@ -61,47 +60,104 @@ export default function Navbar() {
     navigate("/login");
   }
 
+  const items = navigation[user?.role] || [];
+  const mobileItems = user?.role === "etudiant"
+    ? items.filter((item) => item.to !== "/etudiant/notifications")
+    : items;
+  const fullName = [user?.prenom, user?.nom].filter(Boolean).join(" ");
+  const initials = [user?.prenom?.[0], user?.nom?.[0]].filter(Boolean).join("").toUpperCase();
+
   return (
-    <header className="topbar">
-      <NavLink className="brand" to="/" aria-label="Accueil du portail">
-        <span className="brand-mark">U</span>
-        <span className="brand-copy">
-          <strong>Portail universitaire</strong>
-          <span>Présences & absences</span>
-        </span>
-      </NavLink>
-      <nav className="top-nav" aria-label="Navigation principale">
-        {(navigation[user?.role] || []).map((item) => {
-          const isNotifications = item.to === "/etudiant/notifications";
-          return (
-            <NavLink
+    <>
+      <aside className="workspace-sidebar" aria-label="Navigation principale">
+        <NavLink className="workspace-brand" to="/" aria-label="Accueil du portail">
+          <span className="workspace-brand-mark"><Icon name="qrCode" size={22} /></span>
+          <span><strong>PresenceQR</strong><small>Gestion des présences</small></span>
+        </NavLink>
+        <p className="sidebar-section-label">ESPACE {roleLabel(user?.role).toLocaleUpperCase("fr-FR")}</p>
+        <nav className="sidebar-navigation">
+          {items.map((item) => (
+            <NavigationLink
               key={item.to}
-              to={item.to}
-              end={item.to === "/admin/dashboard"}
-              className="nav-link-with-icon"
-              aria-label={isNotifications && unreadCount ? `Notifications, ${unreadCount} non lue${unreadCount > 1 ? "s" : ""}` : undefined}
-              title={isNotifications ? notificationError || undefined : undefined}
-            >
-              <Icon name={item.icon} size={16} className="nav-icon" />
-              <span>{item.label}</span>
-              {isNotifications && unreadCount > 0 && (
-                <span className="notification-count">{unreadCount > 99 ? "99+" : unreadCount}</span>
-              )}
-            </NavLink>
-          );
-        })}
-        {notificationError && user?.role === "etudiant" && (
-          <span className="notification-error" role="status">{notificationError}</span>
-        )}
-      </nav>
-      <div className="account-area">
-        <div className="account-label">
-          <strong>{user?.prenom} {user?.nom}</strong>
-          <span>{roleLabel(user?.role)}</span>
+              item={item}
+              unreadCount={unreadCount}
+              notificationError={notificationError}
+            />
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <div className="sidebar-user">
+            <span className="user-avatar">{initials || "U"}</span>
+            <span className="sidebar-user-copy"><strong>{fullName || "Utilisateur"}</strong><small>{roleLabel(user?.role)}</small></span>
+          </div>
+          <button type="button" className="sidebar-logout" onClick={signOut}>
+            <Icon name="logout" size={17} /><span>Déconnexion</span>
+          </button>
         </div>
-        <button className="button button-quiet button-small" onClick={signOut}>Déconnexion</button>
-      </div>
-    </header>
+      </aside>
+
+      <header className="workspace-topbar">
+        <div className="topbar-heading">
+          <span className="topbar-breadcrumb">PresenceQR <span>/</span> {roleLabel(user?.role)}</span>
+          <strong>Gestion des présences académiques</strong>
+        </div>
+        <div className="topbar-actions">
+          {user?.role === "etudiant" && (
+            <NavLink
+              to="/etudiant/notifications"
+              className="topbar-notifications"
+              aria-label={notificationError
+                ? `Notifications. ${notificationError}`
+                : `Notifications${unreadCount ? `, ${unreadCount} non lue${unreadCount > 1 ? "s" : ""}` : ""}`}
+              title={notificationError || "Notifications"}
+            >
+              <Icon name={notificationError ? "alertCircle" : "bell"} size={19} />
+              {unreadCount > 0 && <span className="notification-count">{unreadCount > 99 ? "99+" : unreadCount}</span>}
+            </NavLink>
+          )}
+          <NavLink to="/profil" className="topbar-user">
+            <span className="user-avatar">{initials || "U"}</span>
+            <span><strong>{fullName || "Utilisateur"}</strong><small>{roleLabel(user?.role)}</small></span>
+          </NavLink>
+          <button type="button" className="mobile-logout" onClick={signOut} aria-label="Déconnexion" title="Déconnexion">
+            <Icon name="logout" size={17} />
+          </button>
+        </div>
+      </header>
+
+      <nav className="mobile-bottom-nav" aria-label="Navigation mobile">
+        {mobileItems.map((item) => (
+          <NavigationLink
+            key={item.to}
+            item={item}
+            unreadCount={unreadCount}
+            notificationError={notificationError}
+            mobile
+          />
+        ))}
+      </nav>
+    </>
+  );
+}
+
+function NavigationLink({ item, unreadCount, notificationError, mobile = false }) {
+  const isNotifications = item.to === "/etudiant/notifications";
+  return (
+    <NavLink
+      to={item.to}
+      end={item.to === "/admin/dashboard" || item.to === "/etudiant/carte"}
+      className={mobile ? "mobile-nav-link" : "sidebar-nav-link"}
+      aria-label={isNotifications && unreadCount
+        ? `Notifications, ${unreadCount} non lue${unreadCount > 1 ? "s" : ""}`
+        : undefined}
+      title={isNotifications ? notificationError || undefined : undefined}
+    >
+      <span className="nav-link-icon">
+        <Icon name={item.icon} size={19} />
+        {isNotifications && unreadCount > 0 && <span className="nav-indicator">{unreadCount > 99 ? "99+" : unreadCount}</span>}
+      </span>
+      <span>{mobile ? item.mobileLabel || item.label : item.label}</span>
+    </NavLink>
   );
 }
 

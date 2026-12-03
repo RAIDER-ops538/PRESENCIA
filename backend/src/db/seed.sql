@@ -61,8 +61,10 @@ FROM (VALUES
 JOIN COURS c ON c.code = v.code
 ON CONFLICT (cours_id, date_seance, heure_debut) DO NOTHING;
 
-INSERT INTO PRESENCE (seance_id, etudiant_id, statut, date_saisie)
-SELECT s.id, et.id, v.statut, v.date_saisie::TIMESTAMP
+INSERT INTO PRESENCE (seance_id, etudiant_id, statut, pointage_debut, date_saisie)
+SELECT s.id, et.id, v.statut,
+       CASE WHEN v.statut IN ('present', 'retard') THEN v.date_saisie::TIMESTAMP END,
+       v.date_saisie::TIMESTAMP
 FROM (VALUES
   ('WEB-301', '2026-11-23', 'lina.petit@universite.test', 'present', '2026-11-23 08:55:00'),
   ('WEB-301', '2026-11-23', 'thomas.bernard@universite.test', 'retard', '2026-11-23 09:05:00'),

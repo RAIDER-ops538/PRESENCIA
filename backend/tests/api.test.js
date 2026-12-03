@@ -82,13 +82,23 @@ beforeAll(async () => {
     [`TEST-${suffix}`, teacher.rows[0].id, groupId],
   );
   const attendanceSession = await db.query(
-    `INSERT INTO SEANCE (cours_id, date_seance, heure_debut, heure_fin, salle)
-     VALUES ($1, CURRENT_DATE + 1, '08:00', '09:00', 'T-01') RETURNING id`,
+    `WITH times AS (
+       SELECT NOW() + INTERVAL '5 minutes' AS start_at,
+              NOW() + INTERVAL '65 minutes' AS end_at
+     )
+     INSERT INTO SEANCE (cours_id, date_seance, heure_debut, heure_fin, salle)
+     SELECT $1, start_at::DATE, start_at::TIME, end_at::TIME, 'T-01' FROM times
+     RETURNING id`,
     [course.rows[0].id],
   );
   const lateSession = await db.query(
-    `INSERT INTO SEANCE (cours_id, date_seance, heure_debut, heure_fin, salle)
-     VALUES ($1, CURRENT_DATE - 1, '08:00', '09:00', 'T-01') RETURNING id`,
+    `WITH times AS (
+       SELECT NOW() - INTERVAL '20 minutes' AS start_at,
+              NOW() + INTERVAL '40 minutes' AS end_at
+     )
+     INSERT INTO SEANCE (cours_id, date_seance, heure_debut, heure_fin, salle)
+     SELECT $1, start_at::DATE, start_at::TIME, end_at::TIME, 'T-01' FROM times
+     RETURNING id`,
     [course.rows[0].id],
   );
   const absenceSession = await db.query(
@@ -193,6 +203,122 @@ describe("API d’authentification et de gestion des présences", () => {
       .set(bearer(fixture.inactiveToken));
     expect(inactiveSession.status).toBe(403);
     expect(inactiveSession.body.message).toBe("Compte désactivé.");
+  });
+
+  test("inscrit les étudiants, crée leur QR et bloque les enseignants avant validation", async () => {
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+    const studentEmail = `new.student.${suffix}@test.invalid`;
+    const rolledBackStudentEmail = `rolled.back.student.${suffix}@test.invalid`;
+    const teacherEmail = `new.teacher.${suffix}@test.invalid`;
+    const password = "NouveauCompte123!";
+    try {
+      const groups = await request(app).get("/api/auth/inscription/groupes");
+      expect(groups.status).toBe(200);
+      expect(groups.body.groupes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: fixture.groupId, nom: expect.stringContaining("Groupe test") }),
+      ]));
+      expect(groups.body.groupes[0]).not.toHaveProperty("nombre_etudiants");
+
+      const administratorSignup = await request(app)
+        .post("/api/auth/inscription")
+        .send({
+          nom: "Compte", prenom: "Interdit", email: `admin.${suffix}@test.invalid`,
+          mot_de_passe: password, role: "administrateur",
+        });
+      expect(administratorSignup.status).toBe(400);
+
+      const studentSignup = await request(app)
+        .post("/api/auth/register")
+        .send({
+          nom: "Élève", prenom: "Nouveau", email: studentEmail, mot_de_passe: password,
+          role: "etudiant", groupe_id: fixture.groupId, numero_etudiant: `OFF-${suffix}`,
+        });
+      expect(studentSignup.status).toBe(201);
+      expect(studentSignup.body.utilisateur.statut_validation).toBe("valide");
+      expect(studentSignup.body.utilisateur.actif).toBe(true);
+      const student = await db.query(
+        `SELECT et.numero_etudiant, et.qr_token, u.id
+         FROM ETUDIANT et JOIN UTILISATEUR u ON u.id = et.utilisateur_id
+         WHERE u.email = $1`,
+        [studentEmail],
+      );
+      expect(student.rowCount).toBe(1);
+      expect(student.rows[0].qr_token).toBeTruthy();
+
+      const rolledBackSignup = await request(app)
+        .post("/api/auth/register")
+        .send({
+          nom: "Élève", prenom: "Annulé", email: rolledBackStudentEmail, mot_de_passe: password,
+          role: "etudiant", groupe_id: fixture.groupId, numero_etudiant: `OFF-${suffix}`,
+        });
+      expect(rolledBackSignup.status).toBe(409);
+      const rolledBackUser = await db.query(
+        "SELECT id FROM UTILISATEUR WHERE email = $1",
+        [rolledBackStudentEmail],
+      );
+      expect(rolledBackUser.rowCount).toBe(0);
+
+      const studentLogin = await request(app)
+        .post("/api/auth/login")
+        .send({ email: studentEmail, mot_de_passe: password });
+      expect(studentLogin.status).toBe(200);
+      const card = await request(app)
+        .get("/api/etudiants/moi/qr-token")
+        .set(bearer(studentLogin.body.token));
+      expect(card.status).toBe(200);
+      expect(card.headers["cache-control"]).toContain("no-store");
+      const qrPayload = JSON.parse(card.body.jeton);
+      expect(qrPayload).toEqual(expect.objectContaining({
+        numero_etudiant: `OFF-${suffix}`,
+        signature: expect.any(String),
+      }));
+
+      const teacherSignup = await request(app)
+        .post("/api/auth/inscription")
+        .send({
+          nom: "Enseignant", prenom: "Nouveau", email: teacherEmail, mot_de_passe: password,
+          role: "enseignant", departement: "Informatique",
+        });
+      expect(teacherSignup.status).toBe(201);
+      expect(teacherSignup.body.utilisateur.statut_validation).toBe("en_attente");
+      expect(teacherSignup.body.utilisateur.actif).toBe(false);
+      expect(teacherSignup.body.message).toBe(
+        "Votre demande de compte enseignant a bien été enregistrée et est en attente de validation par l'administration.",
+      );
+      const teacherId = teacherSignup.body.utilisateur.id;
+      const teacherLogin = await request(app)
+        .post("/api/auth/login")
+        .send({ email: teacherEmail, mot_de_passe: password });
+      expect(teacherLogin.status).toBe(403);
+      expect(teacherLogin.body.message).toContain("attente de validation");
+
+      const studentCannotValidate = await request(app)
+        .patch(`/api/utilisateurs/${teacherId}/validation`)
+        .set(bearer(studentLogin.body.token));
+      expect(studentCannotValidate.status).toBe(403);
+      const validated = await request(app)
+        .patch(`/api/utilisateurs/${teacherId}/validation`)
+        .set(bearer(fixture.adminToken));
+      expect(validated.status).toBe(200);
+      expect(validated.body.utilisateur.statut_validation).toBe("valide");
+      expect(validated.body.utilisateur.actif).toBe(true);
+      expect((await request(app)
+        .post("/api/auth/login")
+        .send({ email: teacherEmail, mot_de_passe: password })).status).toBe(200);
+
+      const duplicate = await request(app)
+        .post("/api/auth/inscription")
+        .send({
+          nom: "Élève", prenom: "Nouveau", email: studentEmail, mot_de_passe: password,
+          role: "etudiant", groupe_id: fixture.groupId, numero_etudiant: `OFF-${suffix}`,
+        });
+      expect(duplicate.status).toBe(409);
+    } finally {
+      await db.query(
+        "DELETE FROM UTILISATEUR WHERE email = ANY($1::TEXT[])",
+        [[studentEmail, rolledBackStudentEmail, teacherEmail]],
+      );
+    }
   });
 
   test("protège les ressources par authentification et rôle", async () => {
@@ -301,12 +427,41 @@ describe("API d’authentification et de gestion des présences", () => {
     expect(firstScan.body.statut).toBe("present");
     expect(firstScan.body.deja_scanne).toBe(false);
     expect(firstScan.body.deja_scane).toBe(false);
+    const rosterWithStart = await request(app)
+      .get(`/api/seances/${fixture.attendanceSessionId}/etudiants`)
+      .set(bearer(fixture.teacherToken));
+    expect(rosterWithStart.body.etudiants.find((student) => student.etudiant_id === fixture.studentAId))
+      .toEqual(expect.objectContaining({
+        heure_debut: expect.any(String),
+        etat_pointage: "en_attente_fin",
+      }));
     const liveStatus = await request(app)
       .get("/api/etudiants/moi/presence-recente")
       .set(bearer(fixture.studentAToken));
     expect(liveStatus.status).toBe(200);
     expect(liveStatus.body.presence.statut).toBe("present");
     expect(liveStatus.body.presence.cours_intitule).toBe("Cours de test API");
+    expect(liveStatus.body.presence.heure_debut).toMatch(/^\d{2}:\d{2}$/);
+
+    await db.query(
+      "UPDATE SEANCE SET fin_ouverture_avant_minutes = 180 WHERE id = $1",
+      [fixture.attendanceSessionId],
+    );
+    const finishScan = await request(app)
+      .post(`/api/seances/${fixture.attendanceSessionId}/scanner`)
+      .set(bearer(fixture.teacherToken))
+      .send({ numero_etudiant: fixture.studentANumber });
+    expect(finishScan.status).toBe(200);
+    expect(finishScan.body.phase).toBe("fin");
+    expect(finishScan.body.statut).toBe("depart_anticipe");
+    expect(finishScan.body.heure_fin).toMatch(/^\d{2}:\d{2}$/);
+    const repeatedFinish = await request(app)
+      .post(`/api/seances/${fixture.attendanceSessionId}/scanner`)
+      .set(bearer(fixture.teacherToken))
+      .send({ numero_etudiant: fixture.studentANumber });
+    expect(repeatedFinish.status).toBe(200);
+    expect(repeatedFinish.body.deja_scanne).toBe(true);
+    expect(repeatedFinish.body.phase).toBe("fin");
 
     const rawNumberScan = await request(app)
       .post(`/api/seances/${fixture.lateSessionId}/scanner`)
@@ -362,7 +517,7 @@ describe("API d’authentification et de gestion des présences", () => {
 
   test("valide l’appel en transaction et notifie une seule fois les absents", async () => {
     const attendance = [
-      { etudiant_id: fixture.studentAId, statut: "present" },
+      { etudiant_id: fixture.studentAId, statut: "depart_anticipe" },
       { etudiant_id: fixture.studentBId, statut: "absent" },
     ];
     const response = await request(app)
@@ -419,6 +574,22 @@ describe("API d’authentification et de gestion des présences", () => {
     );
     expect(response.body.absences.find((item) => item.id === fixture.absentPresenceId).date_seance)
       .toBe(expectedDate.rows[0].date_seance);
+    const dashboard = await request(app)
+      .get("/api/etudiants/moi/assiduite")
+      .set(bearer(fixture.studentAToken));
+    expect(dashboard.status).toBe(200);
+    expect(dashboard.body.resume).toEqual(expect.objectContaining({
+      nombre_seances: expect.any(Number),
+      nombre_presents: expect.any(Number),
+      nombre_retards: expect.any(Number),
+      nombre_absences: expect.any(Number),
+      taux_assiduite: expect.anything(),
+    }));
+    expect(dashboard.body.seances.length).toBeLessThanOrEqual(5);
+    expect(dashboard.body.seances.every((item) => item.id)).toBe(true);
+    expect((await request(app)
+      .get("/api/etudiants/moi/assiduite")
+      .set(bearer(fixture.teacherToken))).status).toBe(403);
     expect((await request(app)
       .get("/api/etudiants/moi/absences?date_debut=2026-99-99")
       .set(bearer(fixture.studentAToken))).status).toBe(400);
@@ -519,6 +690,17 @@ describe("API d’authentification et de gestion des présences", () => {
       .set(bearer(fixture.adminToken))).body.justificatifs).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ id: justificatifId })]),
     );
+    const acceptedAttendance = await request(app)
+      .get("/api/etudiants/moi/assiduite")
+      .set(bearer(fixture.studentAToken));
+    expect(acceptedAttendance.body.resume).toEqual(expect.objectContaining({
+      nombre_seances: 2,
+      nombre_presents: 0,
+      nombre_depart_anticipes: 1,
+      nombre_absences_justifiees: 1,
+      nombre_absences_injustifiees: 0,
+    }));
+    expect(Number(acceptedAttendance.body.resume.taux_assiduite)).toBe(100);
     const studentAbsences = await request(app)
       .get("/api/etudiants/moi/absences")
       .set(bearer(fixture.studentAToken));
@@ -543,6 +725,16 @@ describe("API d’authentification et de gestion des présences", () => {
       .send({ statut: "refuse", commentaire: "Le justificatif ne couvre pas la séance." });
     expect(refusalDecision.status).toBe(200);
     expect(refusalDecision.body.justificatif.statut).toBe("refuse");
+    const refusedAttendance = await request(app)
+      .get("/api/etudiants/moi/assiduite")
+      .set(bearer(fixture.studentBToken));
+    expect(refusedAttendance.body.resume).toEqual(expect.objectContaining({
+      nombre_seances: 3,
+      nombre_presents: 1,
+      nombre_absences_justifiees: 0,
+      nombre_absences_injustifiees: 2,
+    }));
+    expect(Number(refusedAttendance.body.resume.taux_assiduite)).toBe(33.3);
     const refusedList = await request(app)
       .get("/api/justificatifs?statut=refuse")
       .set(bearer(fixture.adminToken));
@@ -604,6 +796,25 @@ describe("API d’authentification et de gestion des présences", () => {
         });
       expect(newSession.status).toBe(201);
       createdSessionId = newSession.body.seance.id;
+      expect(newSession.body.seance).toEqual(expect.objectContaining({
+        debut_ouverture_avant_minutes: 10,
+        fin_ouverture_avant_minutes: 15,
+        fin_fermeture_apres_minutes: 10,
+      }));
+
+      const invalidWindows = await request(app)
+        .post("/api/seances")
+        .set(bearer(fixture.adminToken))
+        .send({
+          cours_id: createdCourseId,
+          date_seance: date.rows[0].date_seance,
+          heure_debut: "16:00",
+          heure_fin: "17:00",
+          salle: "P-10",
+          debut_fermeture_avant_fin_minutes: 5,
+          fin_ouverture_avant_minutes: 15,
+        });
+      expect(invalidWindows.status).toBe(400);
 
       const listedSessions = await request(app).get("/api/seances").set(bearer(fixture.adminToken));
       expect(listedSessions.body.seances).toEqual(expect.arrayContaining([
@@ -724,8 +935,22 @@ describe("API d’authentification et de gestion des présences", () => {
     expect(courseStats).toEqual(expect.objectContaining({
       nombre_absences_justifiees: 1,
       nombre_absences_injustifiees: 2,
+      nombre_depart_anticipes: 1,
     }));
     expect(Number(courseStats.taux_assiduite)).toBeCloseTo(50, 1);
+    const matrix = await request(app)
+      .get(`/api/statistiques/matrice?cours_id=${fixture.courseId}`)
+      .set(bearer(fixture.adminToken));
+    expect(matrix.status).toBe(200);
+    expect(matrix.body.seances.length).toBeGreaterThan(0);
+    expect(matrix.body.etudiants.find((student) => student.etudiant_id === fixture.studentAId)
+      .presences[fixture.attendanceSessionId].statut).toBe("depart_anticipe");
+    expect((await request(app)
+      .get("/api/statistiques/matrice")
+      .set(bearer(fixture.adminToken))).status).toBe(400);
+    expect((await request(app)
+      .get(`/api/statistiques/matrice?cours_id=${fixture.courseId}`)
+      .set(bearer(fixture.teacherToken))).status).toBe(403);
   });
 
   test("désactive un compte sans effacer ses présences et bloque son accès API", async () => {

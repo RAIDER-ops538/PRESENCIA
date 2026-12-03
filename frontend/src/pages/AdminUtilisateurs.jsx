@@ -99,6 +99,23 @@ export default function AdminUtilisateurs() {
     }
   }
 
+  async function validateTeacher(account) {
+    setError("");
+    setNotice("");
+    setUpdatingId(account.id);
+    try {
+      await api(`/utilisateurs/${account.id}/validation`, { method: "PATCH" });
+      setUsers((current) => current.map((item) => item.id === account.id
+        ? { ...item, statut_validation: "valide" }
+        : item));
+      setNotice(`Le compte de ${account.prenom} ${account.nom} est validé.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
   const visibleUsers = users.filter((account) => {
     const searchText = `${account.nom} ${account.prenom} ${account.email} ${account.numero_etudiant || ""} ${account.groupe_nom || ""} ${account.departement || ""}`.toLocaleLowerCase("fr");
     return (roleFilter === "all" || account.role === roleFilter) && searchText.includes(search.trim().toLocaleLowerCase("fr"));
@@ -142,15 +159,22 @@ export default function AdminUtilisateurs() {
             <tbody>{visibleUsers.map((account) => <tr key={account.id}>
               <td><strong>{account.prenom} {account.nom}</strong><span className="cell-subtitle">{account.numero_etudiant}</span></td>
               <td>{account.email}</td><td>{roleLabel(account.role)}</td><td>{account.groupe_nom || account.departement || "—"}</td>
-              <td><StatusBadge status={account.actif === false ? "desactive" : "actif"} /></td>
-              <td>{account.id !== currentUser?.id && <button
-                className={`text-button ${account.actif !== false ? "text-danger" : ""}`}
-                disabled={updatingId === account.id}
-                aria-busy={updatingId === account.id}
-                onClick={() => updateAccountStatus(account, account.actif === false)}
-              >
-                {updatingId === account.id ? "Mise à jour…" : account.actif === false ? "Réactiver" : "Désactiver"}
-              </button>}</td>
+              <td><StatusBadge status={account.statut_validation === "en_attente"
+                ? "en_attente"
+                : account.actif === false ? "desactive" : "actif"} /></td>
+              <td>{account.id !== currentUser?.id && (account.statut_validation === "en_attente"
+                ? <button
+                    className="text-button"
+                    disabled={updatingId === account.id}
+                    aria-busy={updatingId === account.id}
+                    onClick={() => validateTeacher(account)}
+                  >{updatingId === account.id ? "Validation…" : "Valider le compte"}</button>
+                : <button
+                    className={`text-button ${account.actif !== false ? "text-danger" : ""}`}
+                    disabled={updatingId === account.id}
+                    aria-busy={updatingId === account.id}
+                    onClick={() => updateAccountStatus(account, account.actif === false)}
+                  >{updatingId === account.id ? "Mise à jour…" : account.actif === false ? "Réactiver" : "Désactiver"}</button>)}</td>
             </tr>)}</tbody>
           </table></div>}
       </section>

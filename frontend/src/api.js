@@ -1,7 +1,7 @@
 const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:3000/api";
 
 export async function api(path, options = {}) {
-  const token = localStorage.getItem("presence_token");
+  const token = sessionStorage.getItem("presence_token") || localStorage.getItem("presence_token");
   const headers = new Headers(options.headers || {});
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (!(options.body instanceof FormData) && options.body !== undefined) {
@@ -39,7 +39,7 @@ export function toQueryString(params) {
 }
 
 export async function fetchFileBlob(path) {
-  const token = localStorage.getItem("presence_token");
+  const token = sessionStorage.getItem("presence_token") || localStorage.getItem("presence_token");
   let response;
   try {
     response = await fetch(`${API_URL}${path}`, {

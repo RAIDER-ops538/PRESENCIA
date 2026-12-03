@@ -1,6 +1,6 @@
 const express = require("express");
 const {
-  myProfile, issueQrToken, myRecentAttendance, myAbsences,
+  myProfile, issueQrToken, myRecentAttendance, myAttendanceDashboard, myAbsences,
 } = require("../controllers/presences.controller");
 const { submit } = require("../controllers/justificatifs.controller");
 const { verifierToken, autoriserRoles } = require("../middleware/auth.middleware");
@@ -11,6 +11,7 @@ router.get("/etudiants/moi/profil", verifierToken, autoriserRoles("etudiant"), m
 router.get("/etudiants/moi/qr", verifierToken, autoriserRoles("etudiant"), issueQrToken);
 router.get("/etudiants/moi/qr-token", verifierToken, autoriserRoles("etudiant"), issueQrToken);
 router.get("/etudiants/moi/presence-recente", verifierToken, autoriserRoles("etudiant"), myRecentAttendance);
+router.get("/etudiants/moi/assiduite", verifierToken, autoriserRoles("etudiant"), myAttendanceDashboard);
 router.get("/etudiants/moi/absences", verifierToken, autoriserRoles("etudiant"), myAbsences);
 router.post(
   "/presences/:id/justificatif",

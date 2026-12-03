@@ -6,7 +6,17 @@ import { EmptyState, ErrorMessage, LoadingRows, ToastMessage } from "../componen
 
 const initialGroup = { nom: "", annee: "" };
 const initialCourse = { code: "", intitule: "", enseignant_id: "", groupe_id: "" };
-const initialSession = { cours_id: "", date_seance: "", heure_debut: "", heure_fin: "", salle: "" };
+const initialSession = {
+  cours_id: "",
+  date_seance: "",
+  heure_debut: "",
+  heure_fin: "",
+  salle: "",
+  debut_ouverture_avant_minutes: "",
+  debut_fermeture_avant_fin_minutes: "",
+  fin_ouverture_avant_minutes: "",
+  fin_fermeture_apres_minutes: "",
+};
 
 export default function AdminPedagogie() {
   const [activeTab, setActiveTab] = useState("groupes");
@@ -97,9 +107,17 @@ export default function AdminPedagogie() {
 
   function submitSession(event) {
     event.preventDefault();
+    const sessionDetails = Object.fromEntries(
+      Object.entries(sessionForm).filter(([key]) => !key.includes("_minutes")),
+    );
+    const windowValues = Object.fromEntries(
+      Object.entries(sessionForm)
+        .filter(([key, value]) => key.includes("_minutes") && value !== "")
+        .map(([key, value]) => [key, Number(value)]),
+    );
     return createRecord(
       "/seances",
-      { ...sessionForm, cours_id: Number(sessionForm.cours_id) },
+      { ...sessionDetails, ...windowValues, cours_id: Number(sessionForm.cours_id) },
       () => setSessionForm((current) => ({ ...initialSession, cours_id: current.cours_id })),
       "La séance a été programmée.",
     );
@@ -207,6 +225,13 @@ export default function AdminPedagogie() {
                   <label className="field"><span>Début</span><input type="time" value={sessionForm.heure_debut} onChange={(event) => setSessionForm({ ...sessionForm, heure_debut: event.target.value })} required /></label>
                   <label className="field"><span>Fin</span><input type="time" value={sessionForm.heure_fin} onChange={(event) => setSessionForm({ ...sessionForm, heure_fin: event.target.value })} required /></label>
                   <label className="field"><span>Salle</span><input value={sessionForm.salle} onChange={(event) => setSessionForm({ ...sessionForm, salle: event.target.value })} maxLength="50" required /></label>
+                  <div className="session-window-fields">
+                    <p className="session-window-title">Fenêtres de pointage <span>Valeurs en minutes, les valeurs par défaut s’adaptent à la durée.</span></p>
+                    <label className="field"><span>Ouverture début · avant l’horaire</span><input type="number" min="0" max="180" placeholder="10" value={sessionForm.debut_ouverture_avant_minutes} onChange={(event) => setSessionForm({ ...sessionForm, debut_ouverture_avant_minutes: event.target.value })} /></label>
+                    <label className="field"><span>Fermeture début · avant la fin</span><input type="number" min="0" max="180" placeholder="30" value={sessionForm.debut_fermeture_avant_fin_minutes} onChange={(event) => setSessionForm({ ...sessionForm, debut_fermeture_avant_fin_minutes: event.target.value })} /></label>
+                    <label className="field"><span>Ouverture fin · avant la fin</span><input type="number" min="0" max="180" placeholder="15" value={sessionForm.fin_ouverture_avant_minutes} onChange={(event) => setSessionForm({ ...sessionForm, fin_ouverture_avant_minutes: event.target.value })} /></label>
+                    <label className="field"><span>Fermeture fin · après l’horaire</span><input type="number" min="0" max="180" placeholder="10" value={sessionForm.fin_fermeture_apres_minutes} onChange={(event) => setSessionForm({ ...sessionForm, fin_fermeture_apres_minutes: event.target.value })} /></label>
+                  </div>
                   <button type="submit" className={`button button-primary ${saving ? "is-loading" : ""}`} disabled={saving || !courses.length}><Icon name="calendar" />Programmer</button>
                 </form>
                 {sessions.length ? (
@@ -217,7 +242,7 @@ export default function AdminPedagogie() {
                         <tr key={session.id}>
                           <td><strong>{session.cours_intitule}</strong><span className="cell-subtitle mono">{session.code_cours}</span></td>
                           <td>{session.groupe_nom}</td>
-                          <td className="tabular">{formatDate(session.date_seance)}<span className="cell-subtitle">{formatTime(session.heure_debut)}–{formatTime(session.heure_fin)}</span></td>
+                          <td className="tabular">{formatDate(session.date_seance)}<span className="cell-subtitle">{formatTime(session.heure_debut)}–{formatTime(session.heure_fin)}</span><span className="cell-subtitle">{formatWindow(session)}</span></td>
                           <td>{session.salle}</td>
                           <td><StatusBadge status={session.appel_valide ? "present" : "en_examen"}>{session.appel_valide ? "Appel validé" : "À faire"}</StatusBadge></td>
                         </tr>
@@ -241,4 +266,26 @@ function formatDate(value) {
 
 function formatTime(value) {
   return value ? String(value).slice(0, 5) : "—";
+}
+
+function formatWindow(session) {
+  const start = timeToMinutes(session.heure_debut);
+  const end = timeToMinutes(session.heure_fin);
+  if (start === null || end === null) return "Fenêtres non définies";
+  const startOpen = start - Number(session.debut_ouverture_avant_minutes ?? 10);
+  const startClose = end - Number(session.debut_fermeture_avant_fin_minutes ?? Math.min(30, end - start - 15));
+  const endOpen = end - Number(session.fin_ouverture_avant_minutes ?? 15);
+  const endClose = end + Number(session.fin_fermeture_apres_minutes ?? 10);
+  return `Début ${minutesToTime(startOpen)}–${minutesToTime(startClose)} · Fin ${minutesToTime(endOpen)}–${minutesToTime(endClose)}`;
+}
+
+function timeToMinutes(value) {
+  if (!value) return null;
+  const [hours, minutes] = String(value).split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
+function minutesToTime(value) {
+  const normalized = ((value % 1440) + 1440) % 1440;
+  return `${String(Math.floor(normalized / 60)).padStart(2, "0")}:${String(normalized % 60).padStart(2, "0")}`;
 }

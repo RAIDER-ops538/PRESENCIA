@@ -1,8 +1,9 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import Navbar from "./components/Navbar.jsx";
 import ProtectedRoute from "./components/ProtectedRoute.jsx";
 import { useAuth } from "./context/AuthContext.jsx";
 import Login from "./pages/Login.jsx";
+import Inscription from "./pages/Inscription.jsx";
 import EnseignantCours from "./pages/EnseignantCours.jsx";
 import FeuilleAppel from "./pages/FeuilleAppel.jsx";
 import EtudiantAbsences from "./pages/EtudiantAbsences.jsx";
@@ -26,7 +27,12 @@ function HomeRedirect() {
 }
 
 function Workspace() {
-  return <><Navbar /><Routes>
+  const { pathname } = useLocation();
+  const isStudentHome = pathname === "/etudiant/carte";
+  const isAdminWorkspace = pathname.startsWith("/admin") || pathname.startsWith("/administration");
+  return <div className={`workspace${isStudentHome ? " workspace-student-home" : ""}${isAdminWorkspace ? " workspace-admin" : ""}`}>
+    <Navbar />
+    <div className="workspace-main"><Routes>
     <Route element={<ProtectedRoute />}>
       <Route path="/profil" element={<Profil />} />
     </Route>
@@ -50,12 +56,14 @@ function Workspace() {
       <Route path="/administration/utilisateurs" element={<AdminUtilisateurs />} />
     </Route>
     <Route path="*" element={<HomeRedirect />} />
-  </Routes></>;
+    </Routes></div>
+  </div>;
 }
 
 export default function App() {
   return <Routes>
     <Route path="/login" element={<Login />} />
+    <Route path="/inscription" element={<Inscription />} />
     <Route path="/connexion" element={<Navigate to="/login" replace />} />
     <Route path="/*" element={<Workspace />} />
   </Routes>;

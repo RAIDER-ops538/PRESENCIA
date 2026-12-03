@@ -35,6 +35,8 @@ export default function TableauPresences({ rows, onStatusChange, readOnly = fals
           <tr>
             <th>Étudiant</th>
             <th>Numéro étudiant</th>
+            <th>Début</th>
+            <th>Fin</th>
             <th>{readOnly ? "Statut" : "Présence"}</th>
           </tr>
         </thead>
@@ -46,13 +48,22 @@ export default function TableauPresences({ rows, onStatusChange, readOnly = fals
                 {row.email && <span className="cell-subtitle">{row.email}</span>}
               </td>
               <td className="mono">{row.numero_etudiant || "—"}</td>
+              <td className="tabular">{row.heure_debut || "—"}</td>
+              <td className="tabular">{row.heure_fin || "—"}</td>
               <td>
                 {readOnly
-                  ? <StatusBadge status={row.statut} />
+                  ? <StatusBadge status={row.etat_pointage || row.statut} />
                   : (
                     <>
-                      <span className="print-only-status"><StatusBadge status={row.statut} /></span>
-                      <span className="no-print"><AttendanceSegments value={row.statut} onChange={(value) => onStatusChange(row.etudiant_id, value)} /></span>
+                      <span className="print-only-status"><StatusBadge status={row.etat_pointage || row.statut} /></span>
+                      <span className="no-print">
+                        {row.statut === "depart_anticipe" && <StatusBadge status={row.statut} />}
+                        {row.etat_pointage === "en_attente_fin" && <StatusBadge status={row.etat_pointage} />}
+                        <AttendanceSegments
+                          value={row.statut === "depart_anticipe" ? "present" : row.statut}
+                          onChange={(value) => onStatusChange(row.etudiant_id, value)}
+                        />
+                      </span>
                     </>
                   )}
               </td>

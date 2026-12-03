@@ -25,6 +25,18 @@ export default function EnseignantCours() {
 
   useEffect(() => { load(); }, [load]);
 
+  const openSessions = courses.flatMap((course) => {
+    const sessions = course.seances || course.sessions || [];
+    return sessions
+      .filter((session) => session.appel_valide === false)
+      .map((session) => ({ course, session }));
+  });
+  const nextOpenSession = openSessions[0];
+  const totalSessions = courses.reduce(
+    (total, course) => total + (course.seances || course.sessions || []).length,
+    0,
+  );
+
   return (
     <main className="page-shell">
       <div className="page-heading">
@@ -32,6 +44,31 @@ export default function EnseignantCours() {
           <p className="eyebrow">Espace enseignant</p>
           <h1>Mes cours</h1>
           <p className="page-description">Retrouvez vos enseignements et accédez aux feuilles d’appel.</p>
+        </div>
+        <div className="teacher-scan-entry">
+          {nextOpenSession ? (
+            <Link className="button button-primary" to={`/enseignant/seances/${nextOpenSession.session.id}/appel`}>
+              <Icon name="scan" size={17} />Scanner un QR
+            </Link>
+          ) : (
+            <button
+              type="button"
+              className="button button-primary"
+              disabled
+              title={totalSessions ? "Toutes les séances affichées sont clôturées" : "Aucune séance n’est planifiée"}
+            >
+              <Icon name="scan" size={17} />Scanner un QR
+            </button>
+          )}
+          <small>
+            {loading
+              ? "Chargement des séances…"
+              : openSessions.length
+              ? `${openSessions.length} séance${openSessions.length > 1 ? "s" : ""} ouverte${openSessions.length > 1 ? "s" : ""}`
+              : totalSessions
+                ? "Séances clôturées. Demandez à l’administration d’en programmer une nouvelle pour scanner."
+                : "Aucune séance planifiée. Demandez à l’administration d’en créer une."}
+          </small>
         </div>
       </div>
       <ErrorMessage message={error} onRetry={load} />
@@ -66,9 +103,12 @@ export default function EnseignantCours() {
                           <StatusBadge status={session.appel_valide ? "present" : "en_examen"}>
                             {session.appel_valide ? "Appel validé" : "À faire"}
                           </StatusBadge>
-                          <Link className="button button-secondary button-small" to={`/enseignant/seances/${session.id}/appel`}>
+                          <Link
+                            className={`button ${session.appel_valide ? "button-secondary" : "button-primary session-scan-button"} button-small`}
+                            to={`/enseignant/seances/${session.id}/appel`}
+                          >
                             <Icon name={session.appel_valide ? "file" : "scan"} />
-                            {session.appel_valide ? "Consulter l’appel" : "Ouvrir l’appel / Scanner"}
+                            {session.appel_valide ? "Voir la feuille d’appel" : "Scanner les cartes"}
                           </Link>
                         </div>
                       </div>

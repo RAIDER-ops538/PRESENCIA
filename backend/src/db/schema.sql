@@ -6,8 +6,18 @@ CREATE TABLE IF NOT EXISTS UTILISATEUR (
   mot_de_passe_hache VARCHAR(255) NOT NULL,
   role VARCHAR(20) NOT NULL CHECK (role IN ('etudiant', 'enseignant', 'administrateur')),
   actif BOOLEAN NOT NULL DEFAULT TRUE,
+  statut_validation VARCHAR(20) NOT NULL DEFAULT 'valide'
+    CHECK (statut_validation IN ('en_attente', 'valide')),
   date_creation TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE UTILISATEUR ADD COLUMN IF NOT EXISTS statut_validation VARCHAR(20);
+UPDATE UTILISATEUR SET statut_validation = 'valide' WHERE statut_validation IS NULL;
+ALTER TABLE UTILISATEUR ALTER COLUMN statut_validation SET DEFAULT 'valide';
+ALTER TABLE UTILISATEUR ALTER COLUMN statut_validation SET NOT NULL;
+ALTER TABLE UTILISATEUR DROP CONSTRAINT IF EXISTS utilisateur_statut_validation_check;
+ALTER TABLE UTILISATEUR ADD CONSTRAINT utilisateur_statut_validation_check
+  CHECK (statut_validation IN ('en_attente', 'valide'));
 
 CREATE TABLE IF NOT EXISTS GROUPE (
   id SERIAL PRIMARY KEY,
@@ -49,19 +59,70 @@ CREATE TABLE IF NOT EXISTS SEANCE (
   date_seance DATE NOT NULL,
   heure_debut TIME NOT NULL,
   heure_fin TIME NOT NULL,
+  debut_ouverture_avant_minutes SMALLINT NOT NULL DEFAULT 10 CHECK (debut_ouverture_avant_minutes BETWEEN 0 AND 180),
+  debut_fermeture_avant_fin_minutes SMALLINT NOT NULL DEFAULT 30 CHECK (debut_fermeture_avant_fin_minutes BETWEEN 0 AND 180),
+  fin_ouverture_avant_minutes SMALLINT NOT NULL DEFAULT 15 CHECK (fin_ouverture_avant_minutes BETWEEN 0 AND 180),
+  fin_fermeture_apres_minutes SMALLINT NOT NULL DEFAULT 10 CHECK (fin_fermeture_apres_minutes BETWEEN 0 AND 180),
   salle VARCHAR(50) NOT NULL,
   appel_valide BOOLEAN NOT NULL DEFAULT FALSE,
   CHECK (heure_fin > heure_debut)
 );
 
+ALTER TABLE SEANCE ADD COLUMN IF NOT EXISTS debut_ouverture_avant_minutes SMALLINT;
+ALTER TABLE SEANCE ADD COLUMN IF NOT EXISTS debut_fermeture_avant_fin_minutes SMALLINT;
+ALTER TABLE SEANCE ADD COLUMN IF NOT EXISTS fin_ouverture_avant_minutes SMALLINT;
+ALTER TABLE SEANCE ADD COLUMN IF NOT EXISTS fin_fermeture_apres_minutes SMALLINT;
+UPDATE SEANCE
+SET debut_ouverture_avant_minutes = COALESCE(debut_ouverture_avant_minutes, 10),
+    debut_fermeture_avant_fin_minutes = COALESCE(
+      debut_fermeture_avant_fin_minutes,
+      LEAST(30, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (heure_fin - heure_debut)) / 60)::INTEGER - 15))
+    ),
+    fin_ouverture_avant_minutes = COALESCE(fin_ouverture_avant_minutes, 15),
+    fin_fermeture_apres_minutes = COALESCE(fin_fermeture_apres_minutes, 10);
+ALTER TABLE SEANCE ALTER COLUMN debut_ouverture_avant_minutes SET DEFAULT 10;
+ALTER TABLE SEANCE ALTER COLUMN debut_ouverture_avant_minutes SET NOT NULL;
+ALTER TABLE SEANCE ALTER COLUMN debut_fermeture_avant_fin_minutes SET DEFAULT 30;
+ALTER TABLE SEANCE ALTER COLUMN debut_fermeture_avant_fin_minutes SET NOT NULL;
+ALTER TABLE SEANCE ALTER COLUMN fin_ouverture_avant_minutes SET DEFAULT 15;
+ALTER TABLE SEANCE ALTER COLUMN fin_ouverture_avant_minutes SET NOT NULL;
+ALTER TABLE SEANCE ALTER COLUMN fin_fermeture_apres_minutes SET DEFAULT 10;
+ALTER TABLE SEANCE ALTER COLUMN fin_fermeture_apres_minutes SET NOT NULL;
+ALTER TABLE SEANCE DROP CONSTRAINT IF EXISTS seance_debut_ouverture_avant_minutes_check;
+ALTER TABLE SEANCE ADD CONSTRAINT seance_debut_ouverture_avant_minutes_check
+  CHECK (debut_ouverture_avant_minutes BETWEEN 0 AND 180);
+ALTER TABLE SEANCE DROP CONSTRAINT IF EXISTS seance_debut_fermeture_avant_fin_minutes_check;
+ALTER TABLE SEANCE ADD CONSTRAINT seance_debut_fermeture_avant_fin_minutes_check
+  CHECK (debut_fermeture_avant_fin_minutes BETWEEN 0 AND 180);
+ALTER TABLE SEANCE DROP CONSTRAINT IF EXISTS seance_fin_ouverture_avant_minutes_check;
+ALTER TABLE SEANCE ADD CONSTRAINT seance_fin_ouverture_avant_minutes_check
+  CHECK (fin_ouverture_avant_minutes BETWEEN 0 AND 180);
+ALTER TABLE SEANCE DROP CONSTRAINT IF EXISTS seance_fin_fermeture_apres_minutes_check;
+ALTER TABLE SEANCE ADD CONSTRAINT seance_fin_fermeture_apres_minutes_check
+  CHECK (fin_fermeture_apres_minutes BETWEEN 0 AND 180);
+
 CREATE TABLE IF NOT EXISTS PRESENCE (
   id SERIAL PRIMARY KEY,
   seance_id INTEGER NOT NULL REFERENCES SEANCE(id) ON DELETE CASCADE,
   etudiant_id INTEGER NOT NULL REFERENCES ETUDIANT(id) ON DELETE CASCADE,
-  statut VARCHAR(20) NOT NULL CHECK (statut IN ('present', 'absent', 'retard')),
+  statut VARCHAR(20) NOT NULL CHECK (statut IN ('present', 'absent', 'retard', 'depart_anticipe')),
+  pointage_debut TIMESTAMP,
+  pointage_fin TIMESTAMP,
   date_saisie TIMESTAMP NOT NULL DEFAULT NOW(),
   UNIQUE (seance_id, etudiant_id)
 );
+
+ALTER TABLE PRESENCE ADD COLUMN IF NOT EXISTS pointage_debut TIMESTAMP;
+ALTER TABLE PRESENCE ADD COLUMN IF NOT EXISTS pointage_fin TIMESTAMP;
+UPDATE PRESENCE
+SET pointage_debut = date_saisie
+WHERE statut IN ('present', 'retard') AND pointage_debut IS NULL;
+ALTER TABLE PRESENCE DROP CONSTRAINT IF EXISTS presence_statut_check;
+ALTER TABLE PRESENCE ADD CONSTRAINT presence_statut_check
+  CHECK (statut IN ('present', 'absent', 'retard', 'depart_anticipe'));
+ALTER TABLE PRESENCE DROP CONSTRAINT IF EXISTS presence_pointage_fin_check;
+ALTER TABLE PRESENCE ADD CONSTRAINT presence_pointage_fin_check
+  CHECK (pointage_fin IS NULL OR (pointage_debut IS NOT NULL AND pointage_fin >= pointage_debut));
 
 CREATE TABLE IF NOT EXISTS JUSTIFICATIF (
   id SERIAL PRIMARY KEY,

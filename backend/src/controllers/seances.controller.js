@@ -3,6 +3,7 @@ const db = require("../db");
 const { asyncHandler, httpError, validId } = require("../utils/http");
 
 const lateToleranceMinutes = 15;
+const maxWindowOffsetMinutes = 180;
 
 function validDate(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -55,6 +56,8 @@ function verifyDynamicQr(rawToken) {
 const listAll = asyncHandler(async (_req, res) => {
   const result = await db.query(
     `SELECT s.id, s.cours_id, s.date_seance, s.heure_debut, s.heure_fin,
+            s.debut_ouverture_avant_minutes, s.debut_fermeture_avant_fin_minutes,
+            s.fin_ouverture_avant_minutes, s.fin_fermeture_apres_minutes,
             s.salle, s.appel_valide, c.code AS code_cours, c.intitule AS cours_intitule,
             c.groupe_id, g.nom AS groupe_nom
      FROM SEANCE s
@@ -71,6 +74,10 @@ const create = asyncHandler(async (req, res) => {
     date_seance: date,
     heure_debut: startTime,
     heure_fin: endTime,
+    debut_ouverture_avant_minutes: startOpenBefore,
+    debut_fermeture_avant_fin_minutes: startCloseBefore,
+    fin_ouverture_avant_minutes: endOpenBefore,
+    fin_fermeture_apres_minutes: endCloseAfter,
     salle: room,
   } = req.body || {};
   const startMinutes = timeInMinutes(startTime);
@@ -81,16 +88,42 @@ const create = asyncHandler(async (req, res) => {
   if (startMinutes === null || endMinutes === null || endMinutes <= startMinutes) {
     throw httpError(400, "L’horaire de la séance est invalide.");
   }
+  const durationMinutes = endMinutes - startMinutes;
+  if (durationMinutes < 30) {
+    throw httpError(400, "Une séance doit durer au moins 30 minutes pour prévoir les deux pointages.");
+  }
+  const defaultStartCloseBefore = Math.min(30, durationMinutes - 15);
+  const windows = [
+    ["debut_ouverture_avant_minutes", startOpenBefore, 10],
+    ["debut_fermeture_avant_fin_minutes", startCloseBefore, defaultStartCloseBefore],
+    ["fin_ouverture_avant_minutes", endOpenBefore, 15],
+    ["fin_fermeture_apres_minutes", endCloseAfter, 10],
+  ].map(([field, value, fallback]) => {
+    const minutes = value === undefined ? fallback : Number(value);
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > maxWindowOffsetMinutes) {
+      throw httpError(400, `Le paramètre ${field} doit être compris entre 0 et ${maxWindowOffsetMinutes} minutes.`);
+    }
+    return minutes;
+  });
+  if (windows[1] > durationMinutes || windows[1] < windows[2]) {
+    throw httpError(400, "La fenêtre de pointage de début doit se terminer avant celle du pointage de fin.");
+  }
   if (typeof room !== "string" || !room.trim() || room.trim().length > 50) {
     throw httpError(400, "La salle est obligatoire et limitée à 50 caractères.");
   }
 
   try {
     const result = await db.query(
-      `INSERT INTO SEANCE (cours_id, date_seance, heure_debut, heure_fin, salle)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, cours_id, date_seance, heure_debut, heure_fin, salle, appel_valide`,
-      [Number(courseId), date, startTime, endTime, room.trim()],
+      `INSERT INTO SEANCE (
+         cours_id, date_seance, heure_debut, heure_fin,
+         debut_ouverture_avant_minutes, debut_fermeture_avant_fin_minutes,
+         fin_ouverture_avant_minutes, fin_fermeture_apres_minutes, salle
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id, cours_id, date_seance, heure_debut, heure_fin,
+                 debut_ouverture_avant_minutes, debut_fermeture_avant_fin_minutes,
+                 fin_ouverture_avant_minutes, fin_fermeture_apres_minutes, salle, appel_valide`,
+      [Number(courseId), date, startTime, endTime, ...windows, room.trim()],
     );
     res.status(201).json({ seance: result.rows[0] });
   } catch (error) {
@@ -104,6 +137,41 @@ async function ownedSession(sessionId, userId, client = db) {
   const result = await client.query(
     `SELECT s.id, s.cours_id, TO_CHAR(s.date_seance, 'YYYY-MM-DD') AS date_seance,
             s.heure_debut, s.heure_fin, s.salle,
+            s.debut_ouverture_avant_minutes, s.debut_fermeture_avant_fin_minutes,
+            s.fin_ouverture_avant_minutes, s.fin_fermeture_apres_minutes,
+            TO_CHAR(
+              s.date_seance + s.heure_debut
+                - (s.debut_ouverture_avant_minutes * INTERVAL '1 minute'),
+              'HH24:MI'
+            ) AS debut_ouvre_a,
+            TO_CHAR(
+              s.date_seance + s.heure_fin
+                - (s.debut_fermeture_avant_fin_minutes * INTERVAL '1 minute'),
+              'HH24:MI'
+            ) AS debut_ferme_a,
+            TO_CHAR(
+              s.date_seance + s.heure_fin
+                - (s.fin_ouverture_avant_minutes * INTERVAL '1 minute'),
+              'HH24:MI'
+            ) AS fin_ouvre_a,
+            TO_CHAR(
+              s.date_seance + s.heure_fin
+                + (s.fin_fermeture_apres_minutes * INTERVAL '1 minute'),
+              'HH24:MI'
+            ) AS fin_ferme_a,
+            CASE
+              WHEN NOW() >= s.date_seance + s.heure_debut
+                     - (s.debut_ouverture_avant_minutes * INTERVAL '1 minute')
+               AND NOW() < s.date_seance + s.heure_fin
+                     - (s.debut_fermeture_avant_fin_minutes * INTERVAL '1 minute')
+                THEN 'debut'
+              WHEN NOW() >= s.date_seance + s.heure_fin
+                     - (s.fin_ouverture_avant_minutes * INTERVAL '1 minute')
+               AND NOW() <= s.date_seance + s.heure_fin
+                     + (s.fin_fermeture_apres_minutes * INTERVAL '1 minute')
+                THEN 'fin'
+              ELSE NULL
+            END AS fenetre_active,
             s.appel_valide, c.intitule, c.groupe_id, g.nom AS groupe_nom
      FROM SEANCE s
      JOIN COURS c ON c.id = s.cours_id
@@ -122,9 +190,18 @@ const students = asyncHandler(async (req, res) => {
 
   const result = await db.query(
     `SELECT et.id AS etudiant_id, u.nom, u.prenom, u.email, et.numero_etudiant,
-            p.statut, p.id AS presence_id, j.statut AS justificatif_statut
+            p.statut, p.id AS presence_id, p.pointage_debut, p.pointage_fin,
+            TO_CHAR(p.pointage_debut, 'HH24:MI') AS heure_debut,
+            TO_CHAR(p.pointage_fin, 'HH24:MI') AS heure_fin,
+            CASE
+              WHEN p.pointage_debut IS NOT NULL AND p.pointage_fin IS NULL
+                   AND s.appel_valide = FALSE THEN 'en_attente_fin'
+              ELSE p.statut
+            END AS etat_pointage,
+            j.statut AS justificatif_statut
      FROM ETUDIANT et
      JOIN UTILISATEUR u ON u.id = et.utilisateur_id
+     JOIN SEANCE s ON s.id = $1
      LEFT JOIN PRESENCE p ON p.etudiant_id = et.id AND p.seance_id = $1
      LEFT JOIN JUSTIFICATIF j ON j.presence_id = p.id
      WHERE et.groupe_id = $2
@@ -139,6 +216,11 @@ const students = asyncHandler(async (req, res) => {
       date_seance: session.date_seance,
       heure_debut: session.heure_debut,
       heure_fin: session.heure_fin,
+      debut_ouvre_a: session.debut_ouvre_a,
+      debut_ferme_a: session.debut_ferme_a,
+      fin_ouvre_a: session.fin_ouvre_a,
+      fin_ferme_a: session.fin_ferme_a,
+      fenetre_active: session.fenetre_active,
       salle: session.salle,
       appel_valide: session.appel_valide,
     },
@@ -179,45 +261,105 @@ const scanStudent = asyncHandler(async (req, res) => {
     }
 
     const existing = await client.query(
-      `SELECT id, statut, TO_CHAR(date_saisie, 'HH24:MI') AS heure_scan
+      `SELECT id, statut, pointage_debut, pointage_fin,
+              TO_CHAR(pointage_debut, 'HH24:MI') AS heure_debut,
+              TO_CHAR(pointage_fin, 'HH24:MI') AS heure_fin,
+              TO_CHAR(date_saisie, 'HH24:MI') AS heure_scan
        FROM PRESENCE WHERE seance_id = $1 AND etudiant_id = $2 FOR UPDATE`,
       [session.id, student.etudiant_id],
     );
-    if (existing.rows[0]) {
-      await client.query("COMMIT");
-      return res.json({
-        etudiant: student,
-        presence_id: existing.rows[0].id,
-        statut: existing.rows[0].statut,
-        heure_scan: existing.rows[0].heure_scan,
-        deja_scanne: true,
-        deja_scane: true,
-        deja_present: existing.rows[0].statut === "present",
-      });
-    }
-
     const scanTime = await client.query(
-      `SELECT NOW() > ($1::DATE + $2::TIME + ($3::INTEGER * INTERVAL '1 minute')) AS en_retard,
+      `SELECT NOW() > ($1::DATE + $2::TIME + ($4::INTEGER * INTERVAL '1 minute')) AS en_retard,
+              NOW() < ($1::DATE + $3::TIME) AS depart_anticipe,
+              NOW() >= ($1::DATE + $2::TIME - ($5::INTEGER * INTERVAL '1 minute'))
+                AND NOW() < ($1::DATE + $3::TIME - ($6::INTEGER * INTERVAL '1 minute'))
+                AS fenetre_debut,
+              NOW() >= ($1::DATE + $3::TIME - ($7::INTEGER * INTERVAL '1 minute'))
+                AND NOW() <= ($1::DATE + $3::TIME + ($8::INTEGER * INTERVAL '1 minute'))
+                AS fenetre_fin,
               TO_CHAR(NOW(), 'HH24:MI') AS heure_scan`,
-      [session.date_seance, session.heure_debut, lateToleranceMinutes],
+      [
+        session.date_seance,
+        session.heure_debut,
+        session.heure_fin,
+        lateToleranceMinutes,
+        session.debut_ouverture_avant_minutes,
+        session.debut_fermeture_avant_fin_minutes,
+        session.fin_ouverture_avant_minutes,
+        session.fin_fermeture_apres_minutes,
+      ],
     );
-    const status = scanTime.rows[0].en_retard ? "retard" : "present";
-    const presence = await client.query(
-      `INSERT INTO PRESENCE (seance_id, etudiant_id, statut, date_saisie)
-       VALUES ($1, $2, $3, NOW())
-       RETURNING id`,
-      [session.id, student.etudiant_id, status],
-    );
+    const { fenetre_debut: startWindow, fenetre_fin: endWindow } = scanTime.rows[0];
+    const currentPresence = existing.rows[0];
+    let phase;
+    let status;
+    let presenceId;
+    let startTime;
+    let endTime;
+    let alreadyScanned = false;
+
+    if (startWindow && (!currentPresence || !currentPresence.pointage_debut)) {
+      phase = "debut";
+      status = scanTime.rows[0].en_retard ? "retard" : "present";
+      const presence = await client.query(
+        `INSERT INTO PRESENCE (seance_id, etudiant_id, statut, pointage_debut, date_saisie)
+         VALUES ($1, $2, $3, NOW(), NOW())
+         ON CONFLICT (seance_id, etudiant_id)
+         DO UPDATE SET statut = EXCLUDED.statut,
+                       pointage_debut = EXCLUDED.pointage_debut,
+                       pointage_fin = NULL,
+                       date_saisie = NOW()
+         RETURNING id, TO_CHAR(pointage_debut, 'HH24:MI') AS heure_debut`,
+        [session.id, student.etudiant_id, status],
+      );
+      presenceId = presence.rows[0].id;
+      startTime = presence.rows[0].heure_debut;
+    } else if (endWindow && currentPresence?.pointage_debut && !currentPresence.pointage_fin) {
+      phase = "fin";
+      status = scanTime.rows[0].depart_anticipe ? "depart_anticipe" : currentPresence.statut;
+      const presence = await client.query(
+        `UPDATE PRESENCE
+         SET statut = $2, pointage_fin = NOW(), date_saisie = NOW()
+         WHERE id = $1
+         RETURNING id,
+                   TO_CHAR(pointage_debut, 'HH24:MI') AS heure_debut,
+                   TO_CHAR(pointage_fin, 'HH24:MI') AS heure_fin`,
+        [currentPresence.id, status],
+      );
+      presenceId = presence.rows[0].id;
+      startTime = presence.rows[0].heure_debut;
+      endTime = presence.rows[0].heure_fin;
+    } else {
+      const duplicateStart = Boolean(currentPresence?.pointage_debut);
+      if (!duplicateStart && !startWindow && !endWindow) {
+        throw httpError(400, "Aucune fenêtre de pointage n’est ouverte pour cette séance.");
+      }
+      if (!duplicateStart && endWindow) {
+        throw httpError(400, "Aucun pointage de début n’a été enregistré pour cet étudiant.");
+      }
+      if (!duplicateStart && !startWindow) {
+        throw httpError(400, "La fenêtre de pointage de début est fermée.");
+      }
+      phase = currentPresence?.pointage_fin ? "fin" : "debut";
+      status = currentPresence?.statut || "absent";
+      presenceId = currentPresence?.id;
+      startTime = currentPresence?.heure_debut;
+      endTime = currentPresence?.heure_fin;
+      alreadyScanned = true;
+    }
 
     await client.query("COMMIT");
     res.json({
       etudiant: student,
-      presence_id: presence.rows[0].id,
+      presence_id: presenceId,
       statut: status,
-      heure_scan: scanTime.rows[0].heure_scan,
-      deja_scanne: false,
-      deja_scane: false,
-      deja_present: false,
+      phase,
+      heure_scan: phase === "fin" ? endTime || scanTime.rows[0].heure_scan : startTime || scanTime.rows[0].heure_scan,
+      heure_debut: startTime || null,
+      heure_fin: endTime || null,
+      deja_scanne: alreadyScanned,
+      deja_scane: alreadyScanned,
+      deja_present: status === "present" || status === "retard" || status === "depart_anticipe",
     });
   } catch (error) {
     await client.query("ROLLBACK");
@@ -234,7 +376,7 @@ const recordAttendance = asyncHandler(async (req, res) => {
 
   const seen = new Set();
   for (const entry of attendance) {
-    if (!entry || !validId(entry.etudiant_id) || !["present", "absent", "retard"].includes(entry.statut)) {
+    if (!entry || !validId(entry.etudiant_id) || !["present", "absent", "retard", "depart_anticipe"].includes(entry.statut)) {
       throw httpError(400, "Chaque étudiant doit avoir un identifiant valide et un statut autorisé.");
     }
     const id = Number(entry.etudiant_id);
@@ -264,10 +406,19 @@ const recordAttendance = asyncHandler(async (req, res) => {
         [session.id, studentId],
       );
       const result = await client.query(
-        `INSERT INTO PRESENCE (seance_id, etudiant_id, statut, date_saisie)
-         VALUES ($1, $2, $3, NOW())
+        `INSERT INTO PRESENCE (seance_id, etudiant_id, statut, pointage_debut, date_saisie)
+         VALUES ($1, $2, $3::VARCHAR(20), CASE WHEN $3::VARCHAR(20) = 'absent' THEN NULL ELSE NOW() END, NOW())
          ON CONFLICT (seance_id, etudiant_id)
-         DO UPDATE SET statut = EXCLUDED.statut, date_saisie = NOW()
+         DO UPDATE SET statut = EXCLUDED.statut,
+                       pointage_debut = CASE
+                         WHEN EXCLUDED.statut = 'absent' THEN NULL
+                         ELSE COALESCE(PRESENCE.pointage_debut, NOW())
+                       END,
+                       pointage_fin = CASE
+                         WHEN EXCLUDED.statut = 'absent' THEN NULL
+                         ELSE PRESENCE.pointage_fin
+                       END,
+                       date_saisie = NOW()
          RETURNING id`,
         [session.id, studentId, entry.statut],
       );

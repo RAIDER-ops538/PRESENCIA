@@ -5,7 +5,7 @@ const { asyncHandler, httpError, validId } = require("../utils/http");
 
 const list = asyncHandler(async (_req, res) => {
   const result = await db.query(
-    `SELECT u.id, u.nom, u.prenom, u.email, u.role, u.actif, u.date_creation,
+    `SELECT u.id, u.nom, u.prenom, u.email, u.role, u.actif, u.statut_validation, u.date_creation,
             et.numero_etudiant, g.nom AS groupe_nom,
             en.id AS enseignant_id, en.departement
      FROM UTILISATEUR u
@@ -101,4 +101,27 @@ const setActive = asyncHandler(async (req, res) => {
   res.json({ utilisateur: result.rows[0] });
 });
 
-module.exports = { list, create, deactivate, setActive };
+const validateTeacher = asyncHandler(async (req, res) => {
+  if (!validId(req.params.id)) throw httpError(400, "L’identifiant utilisateur n’est pas valide.");
+  const userId = Number(req.params.id);
+  const result = await db.query(
+    `UPDATE UTILISATEUR
+     SET statut_validation = 'valide', actif = TRUE
+     WHERE id = $1 AND role = 'enseignant' AND statut_validation = 'en_attente'
+     RETURNING id, statut_validation, actif`,
+    [userId],
+  );
+  if (result.rowCount) {
+    res.json({ utilisateur: result.rows[0] });
+    return;
+  }
+  const existing = await db.query(
+    "SELECT id, role, statut_validation, actif FROM UTILISATEUR WHERE id = $1",
+    [userId],
+  );
+  if (!existing.rowCount) throw httpError(404, "Utilisateur introuvable.");
+  if (existing.rows[0].role !== "enseignant") throw httpError(400, "Seul un compte enseignant peut être validé.");
+  res.json({ utilisateur: existing.rows[0] });
+});
+
+module.exports = { list, create, deactivate, setActive, validateTeacher };
