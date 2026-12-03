@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+backend/uploads/*
+!backend/uploads/.gitkeep
+!backend/uploads/certificat-medical-demo.pdf
+!backend/uploads/convocation-demo.pdf
